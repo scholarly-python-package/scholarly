@@ -503,15 +503,22 @@ class ProxyGenerator(object):
         """Translate a {'http://': url, 'https://': url} mapping into a
         Selenium Proxy (host:port entries, socks URLs as socksProxy).
         """
+        def authority(u):
+            # Keep IPv6 brackets and use the scheme's default port, as
+            # HTTPX does, when the URL has none.
+            host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+            port = u.port or {"http": 80, "https": 443}.get(u.scheme, 1080)
+            return f"{host}:{port}"
+
         cfg = {"proxyType": ProxyType.MANUAL}
         for key, url in (("httpProxy", proxies['http://']),
                          ("sslProxy", proxies['https://'])):
             u = urlparse(url)
             if u.scheme.startswith("socks"):
-                cfg.update(socksProxy=f"{u.hostname}:{u.port}",
+                cfg.update(socksProxy=authority(u),
                            socksVersion=int(u.scheme[5:6] or 5))
             else:
-                cfg[key] = f"{u.hostname}:{u.port}"
+                cfg[key] = authority(u)
         return Proxy(cfg)
 
     def _close_session(self):

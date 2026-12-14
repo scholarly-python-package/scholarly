@@ -925,7 +925,8 @@ class TestProxyGeneratorOffline(unittest.TestCase):
         if proxies:
             self.pg._proxy_works = True
             self.pg._proxies = proxies
-        with mock.patch("selenium.webdriver." + browser) as driver_class,                 mock.patch("shutil.which", return_value=driver_path):
+        with mock.patch("selenium.webdriver." + browser) as driver_class, \
+                mock.patch("shutil.which", return_value=driver_path):
             getattr(self.pg, "_get_%s_webdriver" % browser.lower())()
         driver_class.return_value.get.assert_called_once_with("https://scholar.google.com")
         args, kwargs = driver_class.call_args
@@ -961,6 +962,17 @@ class TestProxyGeneratorOffline(unittest.TestCase):
         proxy = kwargs["options"].proxy
         self.assertEqual(proxy.socks_proxy, "127.0.0.1:9050")
         self.assertEqual(proxy.socks_version, 5)
+
+    def test_firefox_webdriver_proxy_ipv6_default_port(self):
+        kwargs = self._webdriver("Firefox", {'http://': "http://[::1]:8080",
+                                             'https://': "http://proxy.example"})
+        proxy = kwargs["options"].proxy
+        self.assertEqual(proxy.http_proxy, "[::1]:8080")
+        self.assertEqual(proxy.ssl_proxy, "proxy.example:80")
+
+        kwargs = self._webdriver("Firefox", {'http://': "socks5://[::1]",
+                                             'https://': "socks5://[::1]"})
+        self.assertEqual(kwargs["options"].proxy.socks_proxy, "[::1]:1080")
 
 
 if __name__ == '__main__':
