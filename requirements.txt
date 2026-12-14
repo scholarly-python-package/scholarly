@@ -7,5 +7,5 @@ free-proxy
 httpx
 python-dotenv
 requests[socks]
-selenium
+selenium>=4.6
 stem
