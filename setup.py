@@ -33,7 +33,7 @@ setuptools.setup(
                       'httpx',
                       'python-dotenv',
                       'requests[socks]',
-                      'selenium',
+                      'selenium>=4.6',
                       'sphinx_rtd_theme',
                       'typing_extensions'
                       ],
