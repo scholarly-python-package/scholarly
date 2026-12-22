@@ -3,12 +3,17 @@ import os
 import sys
 from collections import Counter
 from scholarly import scholarly, ProxyGenerator
-from scholarly.data_types import Mandate
+from scholarly.data_types import Mandate, ProxyMode
 from scholarly.publication_parser import PublicationParser
 import random
 import json
 import csv
+import http.server
+import ssl
+import threading
+import httpx
 import requests
+from unittest.mock import MagicMock, patch
 from bs4 import BeautifulSoup
 from contextlib import contextmanager
 try:
@@ -872,6 +877,105 @@ class TestScholarlyWithProxy(unittest.TestCase):
         # Which papers cited that publication?
         top10_citations = [citation for num, citation in enumerate(scholarly.citedby(pub)) if num<10]
         self.assertEqual(len(top10_citations), 10)
+
+
+class _DummyProxyHandler(http.server.BaseHTTPRequestHandler):
+    """Minimal HTTP proxy handler for offline SingleProxy tests."""
+
+    def do_GET(self):
+        self.server.requested_paths.append(self.path)
+        body = json.dumps({"origin": "127.0.0.1"}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        return
+
+
+class TestProxyGenerator(unittest.TestCase):
+    def test_single_proxy_routes_requests_and_recreates_session(self):
+        """Test that SingleProxy creates a working httpx.Client session."""
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _DummyProxyHandler)
+        server.requested_paths = []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        proxy_url = f"http://127.0.0.1:{server.server_address[1]}"
+        pg = ProxyGenerator()
+        self.addCleanup(pg._close_session)
+
+        with patch.object(pg, "_check_proxy", return_value=True):
+            success = pg.SingleProxy(http=proxy_url)
+        self.assertTrue(success)
+        self.assertEqual(pg.proxy_mode, ProxyMode.SINGLEPROXY)
+
+        resp = pg.get_session().get("http://example.com/scholarly-proxy-test")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("http://example.com/scholarly-proxy-test", server.requested_paths)
+
+        rotated_session = pg._new_session()
+        self.assertIsNotNone(rotated_session)
+        resp_after_rotation = rotated_session.get("http://example.com/scholarly-proxy-rotated")
+        self.assertEqual(resp_after_rotation.status_code, 200)
+        self.assertIn("http://example.com/scholarly-proxy-rotated", server.requested_paths)
+
+    def test_single_proxy_with_http_and_https_args(self):
+        """Test SingleProxy when both http and https proxy arguments are provided."""
+        pg = ProxyGenerator()
+        self.addCleanup(pg._close_session)
+        with patch.object(pg, "_check_proxy", return_value=True):
+            success = pg.SingleProxy(http="http://anystr", https="http://anystr")
+        self.assertTrue(success)
+        self.assertEqual(pg.proxy_mode, ProxyMode.SINGLEPROXY)
+        self.assertIsNotNone(pg.get_session())
+
+    def test_scraperapi_session_without_verify(self):
+        """Test ScraperAPI routes HTTP and HTTPS through proxy with verify=False."""
+        mock_response = MagicMock()
+        mock_response.json.return_value = {"requestCount": 1, "requestLimit": 100}
+
+        pg = ProxyGenerator()
+        self.addCleanup(pg._close_session)
+        with patch("scholarly._proxy_generator.requests.get", return_value=mock_response):
+            success = pg.ScraperAPI("dummykey")
+
+        self.assertTrue(success)
+        self.assertEqual(pg.proxy_mode, ProxyMode.SCRAPERAPI)
+        self.assertIn("http://", pg._proxies)
+        self.assertIn("https://", pg._proxies)
+
+        session = pg.get_session()
+        for url in ("http://scholar.google.com/", "https://scholar.google.com/"):
+            transport = session._transport_for_url(httpx.URL(url))
+            self.assertIsInstance(transport, httpx.HTTPTransport)
+            self.assertIsNotNone(transport._pool._proxy_url)
+            self.assertEqual(transport._pool._proxy_url.host, b"proxy-server.scraperapi.com")
+            self.assertEqual(transport._pool._proxy_url.port, 8001)
+            self.assertEqual(transport._pool._ssl_context.verify_mode, ssl.CERT_NONE)
+
+    def test_new_session_normalizes_string_proxy_dict(self):
+        """Test _new_session normalizes string proxies into a dict for Navigator."""
+        pg = ProxyGenerator()
+        self.addCleanup(pg._close_session)
+        pg._close_session()
+        pg._session = None
+        pg._proxy_works = True
+
+        session = pg._new_session(proxies="http://127.0.0.1:8080")
+        self.assertEqual(
+            pg._proxies,
+            {"http://": "http://127.0.0.1:8080", "https://": "http://127.0.0.1:8080"},
+        )
+        for url in ("http://example.com/", "https://example.com/"):
+            transport = session._transport_for_url(httpx.URL(url))
+            self.assertIsNotNone(transport._pool._proxy_url)
+            self.assertEqual(transport._pool._proxy_url.port, 8080)
+
 
 if __name__ == '__main__':
     unittest.main()
