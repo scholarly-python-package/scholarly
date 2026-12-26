@@ -1,5 +1,6 @@
 from typing import Callable
 from fp.fp import FreeProxy
+import inspect
 import random
 import logging
 import time
@@ -450,13 +451,45 @@ class ProxyGenerator(object):
 
         return self._session
 
+    @staticmethod
+    def _configure_client_proxy_kwargs(init_kwargs: dict, proxies) -> None:
+        """Populate httpx.Client proxy kwargs across httpx versions."""
+        if not proxies:
+            return
+
+        if "proxies" in inspect.signature(httpx.Client.__init__).parameters:
+            init_kwargs["proxies"] = proxies
+            return
+
+        transport_kwargs = {
+            key: init_kwargs[key]
+            for key in ("verify", "cert", "trust_env", "http1", "http2", "limits")
+            if key in init_kwargs
+        }
+        # httpx reads HTTP_PROXY, NO_PROXY etc. unless it gets a transport.
+        init_kwargs.setdefault("transport", httpx.HTTPTransport(**transport_kwargs))
+        mounts = {
+            (scheme if "://" in scheme else f"{scheme}://"): httpx.HTTPTransport(
+                proxy=proxy_url, **transport_kwargs
+            )
+            for scheme, proxy_url in proxies.items()
+            if proxy_url
+        }
+        if mounts:
+            existing_mounts = init_kwargs.get("mounts")
+            if existing_mounts:
+                mounts = {**mounts, **existing_mounts}
+            init_kwargs["mounts"] = mounts
+
     def _new_session(self, **kwargs):
         init_kwargs = {"follow_redirects": True}
         init_kwargs.update(kwargs)
-        proxies = {}
+        proxies = init_kwargs.pop("proxies", {})
         if self._session:
             proxies = self._proxies
             self._close_session()
+        if isinstance(proxies, str):
+            proxies = {"http://": proxies, "https://": proxies}
         # self._session = httpx.Client()
         self.got_403 = False
 
@@ -476,13 +509,13 @@ class ProxyGenerator(object):
         init_kwargs.update(headers=_HEADERS)
 
         if self._proxy_works:
-            init_kwargs["proxies"] = proxies #.get("http", None)
             self._proxies = proxies
             if self.proxy_mode is ProxyMode.SCRAPERAPI:
                 # SSL Certificate verification must be disabled for
                 # ScraperAPI requests to work.
                 # https://www.scraperapi.com/documentation/
                 init_kwargs["verify"] = False
+            self._configure_client_proxy_kwargs(init_kwargs, proxies)
         self._session = httpx.Client(**init_kwargs)
         self._webdriver = None
 
@@ -624,9 +657,8 @@ class ProxyGenerator(object):
         for _ in range(3):
             proxy_works = self._use_proxy(http=f'{prefix}:{API_KEY}@proxy-server.scraperapi.com:8001')
             if proxy_works:
-                proxies = {'http://': f"{prefix}:{API_KEY}@proxy-server.scraperapi.com:8001",}
                 self.logger.info("ScraperAPI proxy setup successfully")
-                self._new_session(verify=False, proxies=proxies)
+                self._new_session(verify=False)
                 return proxy_works
 
         if (r["requestCount"] >= r["requestLimit"]):
