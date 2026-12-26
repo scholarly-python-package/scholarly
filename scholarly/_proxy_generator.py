@@ -457,9 +457,7 @@ class ProxyGenerator(object):
         if not proxies:
             return
 
-        client_params = inspect.signature(httpx.Client.__init__).parameters
-        transport_params = inspect.signature(httpx.HTTPTransport.__init__).parameters
-        if "proxy" not in transport_params and "proxies" in client_params:
+        if "proxies" in inspect.signature(httpx.Client.__init__).parameters:
             init_kwargs["proxies"] = proxies
             return
 
@@ -468,6 +466,8 @@ class ProxyGenerator(object):
             for key in ("verify", "cert", "trust_env", "http1", "http2", "limits")
             if key in init_kwargs
         }
+        # httpx reads HTTP_PROXY, NO_PROXY etc. unless it gets a transport.
+        init_kwargs.setdefault("transport", httpx.HTTPTransport(**transport_kwargs))
         mounts = {
             (scheme if "://" in scheme else f"{scheme}://"): httpx.HTTPTransport(
                 proxy=proxy_url, **transport_kwargs

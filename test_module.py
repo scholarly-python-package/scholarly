@@ -11,6 +11,7 @@ import csv
 import http.server
 import ssl
 import threading
+import httpcore
 import httpx
 import requests
 from unittest.mock import MagicMock, patch
@@ -933,6 +934,18 @@ class TestProxyGenerator(unittest.TestCase):
         self.assertTrue(success)
         self.assertEqual(pg.proxy_mode, ProxyMode.SINGLEPROXY)
         self.assertIsNotNone(pg.get_session())
+
+    def test_single_proxy_ignores_no_proxy(self):
+        """Test that NO_PROXY does not bypass the configured proxy."""
+        pg = ProxyGenerator()
+        self.addCleanup(pg._close_session)
+        with patch.object(pg, "_check_proxy", return_value=True), \
+                patch.dict(os.environ, {"NO_PROXY": "example.com"}):
+            self.assertTrue(pg.SingleProxy(http="http://127.0.0.1:8080"))
+        for url in ("http://example.com/", "https://example.com/"):
+            transport = pg.get_session()._transport_for_url(httpx.URL(url))
+            self.assertIsInstance(transport._pool, httpcore.HTTPProxy)
+            self.assertEqual(transport._pool._proxy_url.port, 8080)
 
     def test_scraperapi_session_without_verify(self):
         """Test ScraperAPI routes HTTP and HTTPS through proxy with verify=False."""
